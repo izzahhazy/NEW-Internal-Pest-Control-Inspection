@@ -211,6 +211,11 @@ textarea.xtext{resize:vertical;min-height:80px;}
   .yrprint .ysec{break-inside:avoid;margin-bottom:10px;}
   .yrprint svg{max-width:100%;height:auto;}
 }
+@media print{
+  #printRoot.mmode{height:auto;}
+  #printRoot.mmode .mpage{height:calc(297mm - 16mm);page-break-after:always;break-after:page;}
+  #printRoot.mmode .mpage:last-child{page-break-after:auto;break-after:auto;}
+}
 </style>
 </head>
 <body>
@@ -292,6 +297,7 @@ textarea.xtext{resize:vertical;min-height:80px;}
     <div class="controls">
       <div class="field"><label>Select month</label><input type="month" id="reportMonth"></div>
       <button class="btn" id="loadMonthBtn">Show records</button>
+      <button class="btn btn-primary" id="printMonthBtn">Print month</button>
     </div>
     <div class="empty-note" id="entryList">Select a month and tap "Show records".</div>
   </div>
@@ -867,6 +873,24 @@ el('printBtn').addEventListener('click', ()=>{
   window.print();
 });
 
+// ---------------- Print whole month (one A4 page per week) ----------------
+el('printMonthBtn').addEventListener('click', async ()=>{
+  const m = el('reportMonth').value;
+  if(!m){ el('entryList').innerHTML = '<div class="empty-note">Please select a month first.</div>'; return; }
+  const btn = el('printMonthBtn'); btn.disabled = true; btn.textContent = 'Loading...';
+  const records = await apiListMonth(m);
+  btn.disabled = false; btn.textContent = 'Print month';
+  if(!records.length){ alert('No records for this month.'); return; }
+  records.sort((a,b)=> a.week - b.week);
+  const includeHeader = el('printHeaderToggle').checked;
+  const root = el('printRoot');
+  root.innerHTML = records.map((rec,i)=> '<div class="mpage">' + buildPrintPage(rec, includeHeader).replace('1 of 1', (i+1) + ' of ' + records.length) + '</div>').join('');
+  root.classList.add('mmode');
+  const done = ()=>{ root.classList.remove('mmode'); window.removeEventListener('afterprint', done); };
+  window.addEventListener('afterprint', done);
+  window.print();
+});
+
 // ---------------- Google Sheet connection ----------------
 el('sheetUrlInput').value = apiUrl;
 refreshApiBar();
@@ -1156,7 +1180,7 @@ function yrQuarters(ms){
   return [0,1,2,3].map(q=>{
     const sl = ms.slice(q*3, q*3+3), byPest = {};
     PESTS.forEach(p=> byPest[p.k] = sl.reduce((s,x)=> s + x.byPest[p.k], 0));
-    return {q:q+1, byPest, has: sl.some(x=> x.weeks>0),
+    return {q:q+1, byPest, has: sl.some(x=> x.weeks>0), mrec: sl.filter(x=> x.weeks>0).length,
       total: sl.reduce((s,x)=> s + x.total, 0),
       visits: sl.reduce((s,x)=> s + x.visits, 0)};
   });
@@ -1238,7 +1262,7 @@ function yearQuarterTable(t){
   let prevQ = (pq && pq[3].has) ? pq[3] : null;
   qs.forEach(q=>{
     if(!q.has){ h += '<tr><td>Q'+q.q+' '+year+'</td><td colspan="'+(PESTS.length+4)+'" style="color:var(--ink-soft);">no records</td></tr>'; return; }
-    h += '<tr><td>Q'+q.q+' '+year+'</td>' + PESTS.map(p=>'<td>'+q.byPest[p.k]+'</td>').join('') + '<td><b>'+q.total+'</b></td><td>'+q.visits+'</td><td>'+perVisit(q.total,q.visits)+'</td><td>'+(prevQ ? deltaHtml(q.total, prevQ.total) : '')+'</td></tr>';
+    h += '<tr><td>Q'+q.q+' '+year+'</td>' + PESTS.map(p=>'<td>'+q.byPest[p.k]+'</td>').join('') + '<td><b>'+q.total+'</b></td><td>'+q.visits+'</td><td>'+perVisit(q.total,q.visits)+'</td><td>'+(prevQ ? (prevQ.mrec === q.mrec ? deltaHtml(q.total, prevQ.total) : '<span class="delta">partial quarter</span>') : '')+'</td></tr>';
     prevQ = q;
   });
   h += '<tr class="sum"><td>Year ' + year + '</td>' + PESTS.map(p=>'<td>'+ya.byPest[p.k]+'</td>').join('') + '<td>'+ya.total+'</td><td>'+ya.visits+'</td><td>'+perVisit(ya.total,ya.visits)+'</td><td></td></tr>';
@@ -1273,11 +1297,12 @@ function yearAlerts(t){
   const qd = qs.filter(q=> q.has);
   if(qd.length >= 2){
     const c = qd[qd.length-1], p = qd[qd.length-2];
-    if(p.total > 0){
-      const pct = Math.round((c.total - p.total) / p.total * 100);
+    const cAvg = c.total / c.mrec, pAvg = p.total / p.mrec;   // per recorded month, so a part-recorded quarter is fair
+    if(pAvg > 0){
+      const pct = Math.round((cAvg - pAvg) / pAvg * 100);
       if(pct >= 25) out.push({cls:'alert-item', t:'Findings up ' + pct + '% in Q' + c.q + ' compared with Q' + p.q});
       else if(pct <= -25) out.push({cls:'ok-item', t:'Findings down ' + Math.abs(pct) + '% in Q' + c.q + ' compared with Q' + p.q});
-    } else if(c.total > 0){
+    } else if(cAvg > 0){
       out.push({cls:'alert-item', t:'Findings appeared in Q' + c.q + ' after a clean Q' + p.q});
     }
   }
