@@ -197,6 +197,20 @@ textarea.xtext{resize:vertical;min-height:80px;}
 .xattach input{display:block;margin:8px auto 0;max-width:100%;}
 .xdetails{margin-top:12px;border:1px solid var(--line);border-radius:10px;padding:8px 12px;background:var(--paper);}
 .xdetails summary{cursor:pointer;font-weight:600;font-size:13px;}
+.info-item{background:var(--paper);border:1px solid var(--line);color:var(--ink);border-radius:8px;padding:7px 10px;font-size:12.5px;margin-bottom:6px;font-weight:600;}
+.tr-tbl.hm{min-width:720px;}
+.tr-tbl.hm th,.tr-tbl.hm td{padding:5px 3px;}
+.tr-tbl.hm td:first-child,.tr-tbl.hm th:first-child{min-width:150px;padding-left:8px;}
+.tr-tbl.hm td.z{color:var(--line-strong);}
+.tr-tbl.hm td.na{background:repeating-linear-gradient(45deg,#f0f1ec,#f0f1ec 4px,#e6e9e1 4px,#e6e9e1 8px);}
+.tr-tbl.hm td,.tr-legend i,.yrprint svg rect{-webkit-print-color-adjust:exact;print-color-adjust:exact;}
+.hm-note{font-size:11.5px;color:var(--ink-soft);margin-top:8px;}
+@media print{
+  #printRoot.yrmode{height:auto;}
+  .ppage.yrprint{height:auto;display:block;}
+  .yrprint .ysec{break-inside:avoid;margin-bottom:10px;}
+  .yrprint svg{max-width:100%;height:auto;}
+}
 </style>
 </head>
 <body>
@@ -283,7 +297,11 @@ textarea.xtext{resize:vertical;min-height:80px;}
   </div>
 
   <div class="panel" id="panel-trends">
-    <div class="controls">
+    <div class="tabs" style="margin-bottom:12px;">
+      <div class="subtab active" id="trvQ">Quarterly</div>
+      <div class="subtab" id="trvY">Yearly</div>
+    </div>
+    <div class="controls" id="trQControls">
       <div class="field"><label>Year</label><input type="number" id="trYear" min="2024" max="2100" style="width:96px;"></div>
       <div class="field">
         <label>Quarter</label>
@@ -302,6 +320,15 @@ textarea.xtext{resize:vertical;min-height:80px;}
       <button class="btn btn-primary" id="trShowBtn">Show trend</button>
     </div>
     <div id="trendOut"><div class="empty-note">Pick a quarter and tap "Show trend".</div></div>
+
+    <div id="yrWrap" style="display:none;">
+      <div class="controls">
+        <div class="field"><label>Year</label><input type="number" id="yrYear" min="2024" max="2100" style="width:96px;"></div>
+        <label class="checkfield"><input type="checkbox" id="yrCompare" checked> Compare with previous year</label>
+        <button class="btn btn-primary" id="yrShowBtn">Show yearly trend</button>
+      </div>
+      <div id="yearOut"><div class="empty-note">Loading...</div></div>
+    </div>
   </div>
 
   <div class="panel" id="panel-ext">
@@ -1089,6 +1116,303 @@ function buildTrendPrint(t){
   });
   el('trShowBtn').addEventListener('click', showTrend);
   document.querySelector('[data-panel="trends"]').addEventListener('click', ()=>{ if(!trendLoaded) showTrend(); });
+})();
+
+// ================= YEARLY TREND (online only, not part of the printed form) =================
+const yrCache = {};              // year -> 12 x monthStats
+let lastYear = null, yrLoadedOnce = false;
+
+async function loadYearStats(year, force){
+  if(!force && yrCache[year]) return yrCache[year];
+  const months = []; for(let i=1;i<=12;i++) months.push(year + '-' + pad2(i));
+  const recs = await Promise.all(months.map(m=> apiListMonth(m)));
+  const ms = months.map((m,i)=> monthStats(m, recs[i]||[]));
+  yrCache[year] = ms;
+  return ms;
+}
+// any save / delete makes cached yearly numbers stale
+(function(){
+  const _save = apiSaveRecord, _del = apiDeleteRecord;
+  const clear = ()=> Object.keys(yrCache).forEach(k=> delete yrCache[k]);
+  apiSaveRecord = async function(d){ const r = await _save(d); clear(); return r; };
+  apiDeleteRecord = async function(m,w){ const r = await _del(m,w); clear(); return r; };
+})();
+
+function yrAgg(ms){
+  const byPest = {}; PESTS.forEach(p=> byPest[p.k] = ms.reduce((s,x)=> s + x.byPest[p.k], 0));
+  const areaHits = {}, areaMonths = {};
+  ms.forEach((x,i)=> Object.keys(x.areaHits).forEach(a=>{
+    areaHits[a] = (areaHits[a]||0) + x.areaHits[a];
+    if(!areaMonths[a]) areaMonths[a] = Array(12).fill(0);
+    areaMonths[a][i] = x.areaHits[a];
+  }));
+  return {byPest, areaHits, areaMonths,
+    total: ms.reduce((s,x)=> s + x.total, 0),
+    visits: ms.reduce((s,x)=> s + x.visits, 0),
+    weeks: ms.reduce((s,x)=> s + x.weeks, 0),
+    recorded: ms.filter(x=> x.weeks > 0).length};
+}
+function yrQuarters(ms){
+  return [0,1,2,3].map(q=>{
+    const sl = ms.slice(q*3, q*3+3), byPest = {};
+    PESTS.forEach(p=> byPest[p.k] = sl.reduce((s,x)=> s + x.byPest[p.k], 0));
+    return {q:q+1, byPest, has: sl.some(x=> x.weeks>0),
+      total: sl.reduce((s,x)=> s + x.total, 0),
+      visits: sl.reduce((s,x)=> s + x.visits, 0)};
+  });
+}
+function perVisit(total, visits){ return visits ? (total/visits).toFixed(1) : '-'; }
+
+// ---------------- Charts (plain SVG, same style as the quarterly chart) ----------------
+function yearBarSvg(ms, pms, prevYear){
+  const W=720, H=260, pl=40, pr=10, pt=26, pb=34, iw=W-pl-pr, ih=H-pt-pb, slot=iw/12, bw=Math.min(40, slot*0.62);
+  const mx = Math.max(1, ...ms.map(m=> m.total), ...(pms ? pms.map(m=> m.total) : [0]));
+  const top = niceMax(mx);
+  const y = v => pt + ih - (v/top)*ih;
+  let s = '<svg viewBox="0 0 '+W+' '+H+'" width="100%" role="img" aria-label="Findings per month for the year, stacked by pest type">';
+  [0, top/2, top].forEach(g=>{
+    s += '<line class="bar-g" x1="'+pl+'" x2="'+(W-pr)+'" y1="'+y(g)+'" y2="'+y(g)+'"/>';
+    s += '<text class="bar-m" x="'+(pl-6)+'" y="'+(y(g)+4)+'" style="text-anchor:end">'+Math.round(g*10)/10+'</text>';
+  });
+  ms.forEach((m,i)=>{
+    const cx = pl + slot*(i+0.5), x = cx - bw/2;
+    if(m.weeks === 0){
+      s += '<text class="bar-m" x="'+cx+'" y="'+(y(0)-6)+'" style="font-size:9px">n/a</text>';
+    } else {
+      let acc = 0;
+      PESTS.forEach(p=>{
+        const v = m.byPest[p.k]; if(!v) return;
+        const y1 = y(acc + v), h = y(acc) - y1; acc += v;
+        s += '<rect x="'+x+'" y="'+y1+'" width="'+bw+'" height="'+h+'" fill="'+PEST_COLORS[p.k]+'"><title>'+MONTH_NAMES[i]+' - '+p.l+': '+v+'</title></rect>';
+      });
+      s += '<text class="bar-t" x="'+cx+'" y="'+(y(m.total)-6)+'">'+m.total+'</text>';
+    }
+    s += '<text class="bar-m" x="'+cx+'" y="'+(H-12)+'">'+MONTH_NAMES[i]+'</text>';
+  });
+  if(pms){
+    let d = '', open = false, dots = '';
+    pms.forEach((m,i)=>{
+      if(m.weeks === 0){ open = false; return; }
+      const cx = pl + slot*(i+0.5), cy = y(m.total);
+      d += (open ? 'L' : 'M') + cx.toFixed(1) + ' ' + cy.toFixed(1) + ' '; open = true;
+      dots += '<circle cx="'+cx.toFixed(1)+'" cy="'+cy.toFixed(1)+'" r="3" fill="#fff" stroke="#1F2A24" stroke-width="1.5"><title>'+MONTH_NAMES[i]+' '+prevYear+': '+m.total+'</title></circle>';
+    });
+    if(d) s += '<path d="'+d+'" fill="none" stroke="#1F2A24" stroke-width="1.5" stroke-dasharray="5 4"/>' + dots;
+  }
+  return s + '</svg>';
+}
+
+function pestLinesSvg(ms){
+  const W=720, H=240, pl=40, pr=10, pt=16, pb=32, iw=W-pl-pr, ih=H-pt-pb, slot=iw/12;
+  const mx = Math.max(1, ...ms.map(m=> Math.max(...PESTS.map(p=> m.byPest[p.k]))));
+  const top = niceMax(mx);
+  const y = v => pt + ih - (v/top)*ih;
+  let s = '<svg viewBox="0 0 '+W+' '+H+'" width="100%" role="img" aria-label="Each pest type by month">';
+  [0, top/2, top].forEach(g=>{
+    s += '<line class="bar-g" x1="'+pl+'" x2="'+(W-pr)+'" y1="'+y(g)+'" y2="'+y(g)+'"/>';
+    s += '<text class="bar-m" x="'+(pl-6)+'" y="'+(y(g)+4)+'" style="text-anchor:end">'+Math.round(g*10)/10+'</text>';
+  });
+  MONTH_NAMES.forEach((n,i)=>{ s += '<text class="bar-m" x="'+(pl + slot*(i+0.5))+'" y="'+(H-10)+'">'+n+'</text>'; });
+  PESTS.forEach(p=>{
+    let d = '', open = false, dots = '';
+    ms.forEach((m,i)=>{
+      if(m.weeks === 0){ open = false; return; }
+      const cx = pl + slot*(i+0.5), cy = y(m.byPest[p.k]);
+      d += (open ? 'L' : 'M') + cx.toFixed(1) + ' ' + cy.toFixed(1) + ' '; open = true;
+      dots += '<circle cx="'+cx.toFixed(1)+'" cy="'+cy.toFixed(1)+'" r="3" fill="'+PEST_COLORS[p.k]+'"><title>'+p.l+' '+MONTH_NAMES[i]+': '+m.byPest[p.k]+'</title></circle>';
+    });
+    if(d) s += '<path d="'+d+'" fill="none" stroke="'+PEST_COLORS[p.k]+'" stroke-width="2"/>' + dots;
+  });
+  return s + '</svg>';
+}
+
+function pestLegend(extra){
+  return '<div class="tr-legend">' + PESTS.map(p=>'<span><i style="background:'+PEST_COLORS[p.k]+'"></i>'+p.l+'</span>').join('') + (extra||'') + '</div>';
+}
+
+// ---------------- Tables ----------------
+function yearQuarterTable(t){
+  const {year, ms, pms} = t, qs = yrQuarters(ms), pq = pms ? yrQuarters(pms) : null;
+  const ya = yrAgg(ms), pa = pms ? yrAgg(pms) : null;
+  let h = '<table class="tr-tbl"><thead><tr><th>Quarter</th>' + PESTS.map(p=>'<th>'+p.l+'</th>').join('') + '<th>Total</th><th>Visits dated</th><th>Per visit</th><th>vs previous quarter</th></tr></thead><tbody>';
+  let prevQ = (pq && pq[3].has) ? pq[3] : null;
+  qs.forEach(q=>{
+    if(!q.has){ h += '<tr><td>Q'+q.q+' '+year+'</td><td colspan="'+(PESTS.length+4)+'" style="color:var(--ink-soft);">no records</td></tr>'; return; }
+    h += '<tr><td>Q'+q.q+' '+year+'</td>' + PESTS.map(p=>'<td>'+q.byPest[p.k]+'</td>').join('') + '<td><b>'+q.total+'</b></td><td>'+q.visits+'</td><td>'+perVisit(q.total,q.visits)+'</td><td>'+(prevQ ? deltaHtml(q.total, prevQ.total) : '')+'</td></tr>';
+    prevQ = q;
+  });
+  h += '<tr class="sum"><td>Year ' + year + '</td>' + PESTS.map(p=>'<td>'+ya.byPest[p.k]+'</td>').join('') + '<td>'+ya.total+'</td><td>'+ya.visits+'</td><td>'+perVisit(ya.total,ya.visits)+'</td><td></td></tr>';
+  if(pa && pa.recorded){
+    h += '<tr><td>Year ' + (year-1) + '</td>' + PESTS.map(p=>'<td>'+pa.byPest[p.k]+'</td>').join('') + '<td>'+pa.total+'</td><td>'+pa.visits+'</td><td>'+perVisit(pa.total,pa.visits)+'</td><td></td></tr>';
+  }
+  return h + '</tbody></table>';
+}
+
+function heatmapHtml(ms, a){
+  const areas = Object.keys(a.areaHits).sort((x,y)=> a.areaHits[y] - a.areaHits[x]);
+  if(!areas.length) return '<div class="ok-item">No findings in any area this year.</div>';
+  let mx = 1; areas.forEach(n=> a.areaMonths[n].forEach(v=>{ if(v > mx) mx = v; }));
+  let h = '<table class="tr-tbl hm"><thead><tr><th>Area</th>' + MONTH_NAMES.map(m=>'<th>'+m+'</th>').join('') + '<th>Total</th></tr></thead><tbody>';
+  areas.forEach(n=>{
+    h += '<tr><td>' + escapeHtml(n) + '</td>';
+    a.areaMonths[n].forEach((v,i)=>{
+      if(ms[i].weeks === 0){ h += '<td class="na"></td>'; return; }
+      if(!v){ h += '<td class="z">·</td>'; return; }
+      const al = 0.18 + 0.72*v/mx;
+      h += '<td style="background:rgba(178,58,46,'+al.toFixed(2)+');color:'+(al > 0.55 ? '#fff' : '#1F2A24')+';font-weight:700;">'+v+'</td>';
+    });
+    h += '<td><b>' + a.areaHits[n] + '</b></td></tr>';
+  });
+  return h + '</tbody></table><div class="hm-note">Number = visits with at least one finding in that area. Hatched = no records for that month.</div>';
+}
+
+// ---------------- Alerts / highlights ----------------
+function yearAlerts(t){
+  const {year, ms} = t, a = yrAgg(ms), qs = yrQuarters(ms), out = [];
+  const rec = []; ms.forEach((m,i)=>{ if(m.weeks > 0) rec.push(i); });
+  const qd = qs.filter(q=> q.has);
+  if(qd.length >= 2){
+    const c = qd[qd.length-1], p = qd[qd.length-2];
+    if(p.total > 0){
+      const pct = Math.round((c.total - p.total) / p.total * 100);
+      if(pct >= 25) out.push({cls:'alert-item', t:'Findings up ' + pct + '% in Q' + c.q + ' compared with Q' + p.q});
+      else if(pct <= -25) out.push({cls:'ok-item', t:'Findings down ' + Math.abs(pct) + '% in Q' + c.q + ' compared with Q' + p.q});
+    } else if(c.total > 0){
+      out.push({cls:'alert-item', t:'Findings appeared in Q' + c.q + ' after a clean Q' + p.q});
+    }
+  }
+  if(rec.length >= 3){
+    const need = Math.max(3, Math.ceil(rec.length * 0.6));
+    PESTS.forEach(p=>{
+      const n = rec.filter(i=> ms[i].byPest[p.k] > 0).length;
+      if(n >= need) out.push({cls:'alert-item', t:p.l + ' found in ' + n + ' of ' + rec.length + ' recorded months'});
+    });
+    const needA = Math.max(3, Math.ceil(rec.length * 0.5));
+    Object.keys(a.areaMonths).map(n=> ({n, c: rec.filter(i=> a.areaMonths[n][i] > 0).length}))
+      .filter(x=> x.c >= needA).sort((x,y)=> y.c - x.c).slice(0,5)
+      .forEach(x=> out.push({cls:'alert-item', t:x.n + ': findings in ' + x.c + ' of ' + rec.length + ' recorded months'}));
+  }
+  const now = new Date(), nowY = now.getFullYear(), nowM = now.getMonth();
+  const gaps = []; ms.forEach((m,i)=>{ if(m.weeks === 0 && (year < nowY || (year === nowY && i < nowM))) gaps.push(MONTH_NAMES[i]); });
+  if(gaps.length) out.push({cls:'info-item', t:'No inspection records for: ' + gaps.join(', ')});
+  if(!out.some(x=> x.cls === 'alert-item')) out.unshift({cls:'ok-item', t:'No recurring pest or hotspot pattern this year.'});
+  return out;
+}
+
+// ---------------- Render ----------------
+function yearSummary(t){
+  const {year, ms, pms} = t, a = yrAgg(ms), pa = pms ? yrAgg(pms) : null;
+  let last = -1; ms.forEach((m,i)=>{ if(m.weeks > 0) last = i; });
+  let peak = -1, pv = 0; ms.forEach((m,i)=>{ if(m.total > pv){ pv = m.total; peak = i; } });
+  const topPest = PESTS.slice().sort((x,y)=> a.byPest[y.k] - a.byPest[x.k])[0];
+  const hot = Object.keys(a.areaHits).map(n=>({n, c:a.areaHits[n]})).sort((x,y)=> y.c - x.c);
+  let cmpHtml = '';
+  if(pa){
+    if(!pa.recorded) cmpHtml = '<span class="delta">no data for ' + (year-1) + '</span>';
+    else {
+      const sc = ms.slice(0,last+1).reduce((s,x)=> s + x.total, 0), sp = pms.slice(0,last+1).reduce((s,x)=> s + x.total, 0);
+      cmpHtml = deltaHtml(sc, sp) + ' vs ' + (last === 11 ? '' : 'Jan–' + MONTH_NAMES[last] + ' ') + (year-1);
+    }
+  }
+  return {a, pa, last, peak, pv, topPest, hot, cmpHtml};
+}
+
+function renderYear(t){
+  const {year, ms, pms} = t;
+  const S = yearSummary(t), a = S.a;
+  if(a.recorded === 0){ el('yearOut').innerHTML = '<div class="empty-note">No inspection records for ' + year + '.</div>'; return; }
+  const alerts = yearAlerts(t);
+  const nowY = new Date().getFullYear();
+  let h = '';
+  h += '<div class="tr-cards">';
+  h += '<div class="tr-card"><div class="k">Total findings ' + year + '</div><div class="v">' + a.total + '</div><div class="s">' + (S.cmpHtml || 'no comparison') + '</div></div>';
+  h += '<div class="tr-card"><div class="k">Peak month</div><div class="v">' + (S.pv ? MONTH_NAMES[S.peak] : '-') + '</div><div class="s">' + (S.pv ? S.pv + ' findings' : 'nothing found') + '</div></div>';
+  h += '<div class="tr-card"><div class="k">Most frequent pest</div><div class="v">' + (a.total ? S.topPest.l : '-') + '</div><div class="s">' + (a.total ? a.byPest[S.topPest.k] + ' findings (' + Math.round(a.byPest[S.topPest.k]/a.total*100) + '%)' : 'nothing found') + '</div></div>';
+  h += '<div class="tr-card"><div class="k">Top hotspot</div><div class="v" style="font-size:15px;">' + (S.hot.length ? escapeHtml(S.hot[0].n) : '-') + '</div><div class="s">' + (S.hot.length ? S.hot[0].c + ' visits with findings' : 'no findings') + '</div></div>';
+  h += '<div class="tr-card"><div class="k">Findings per visit</div><div class="v">' + perVisit(a.total, a.visits) + '</div><div class="s">' + a.visits + ' dated visits</div></div>';
+  h += '<div class="tr-card"><div class="k">Months recorded</div><div class="v">' + a.recorded + ' / 12</div><div class="s">' + a.weeks + ' weekly records</div></div>';
+  h += '</div>';
+  if(year >= nowY) h += '<div class="apibar" style="margin-bottom:14px;">' + (year > nowY ? 'This year has not started yet.' : 'This year is still in progress, so totals are partial. The comparison uses the same months of the previous year.') + '</div>';
+
+  const dashed = pms ? '<span><i style="background:none;border-top:2px dashed #1F2A24;height:0;width:16px;border-radius:0;vertical-align:3px;"></i>Total ' + (year-1) + '</span>' : '';
+  h += '<div class="tr-sec"><h3>Findings per month ' + year + '</h3>' + yearBarSvg(ms, pms, year-1) + pestLegend(dashed) + '</div>';
+  h += '<div class="tr-sec"><h3>Each pest type by month</h3>' + pestLinesSvg(ms) + pestLegend() + '</div>';
+  h += '<div class="tr-sec"><h3>Quarter summary</h3><div class="tr-scroll">' + yearQuarterTable(t) + '</div></div>';
+  h += '<div class="tr-sec"><h3>Area heatmap (month by month)</h3><div class="tr-scroll">' + heatmapHtml(ms, a) + '</div></div>';
+
+  h += '<div class="tr-sec"><h3>Top hotspots this year</h3>';
+  const top10 = S.hot.slice(0,10);
+  if(top10.length){
+    top10.forEach(x=>{ h += '<div class="hot"><span>' + escapeHtml(x.n) + '</span><div class="track"><div class="fill" style="width:' + Math.round(x.c/top10[0].c*100) + '%"></div></div><b>' + x.c + '</b></div>'; });
+  } else h += '<div class="ok-item">No findings in any area this year.</div>';
+  h += '</div>';
+
+  h += '<div class="tr-sec"><h3>Highlights</h3>' + alerts.map(x=> '<div class="' + x.cls + '">' + escapeHtml(x.t) + '</div>').join('') + '</div>';
+  h += '<div class="actionbar"><button class="btn" id="yrPrintBtn">Print yearly summary</button></div>';
+  el('yearOut').innerHTML = h;
+  el('yrPrintBtn').addEventListener('click', printYear);
+}
+
+function buildYearPrint(t){
+  const {year, ms, pms} = t;
+  const S = yearSummary(t), a = S.a;
+  const alerts = yearAlerts(t);
+  const dashed = pms ? '<span><i style="background:none;border-top:2px dashed #1F2A24;height:0;width:16px;border-radius:0;vertical-align:3px;"></i>Total ' + (year-1) + '</span>' : '';
+  const asX = html => html.replace(/class="tr-tbl hm"/, 'class="xtable"').replace(/class="tr-tbl"/, 'class="xtable"');
+  const kpi = '<table class="xtable"><tr><th>Total findings</th><th>Peak month</th><th>Most frequent pest</th><th>Top hotspot</th><th>Per visit</th><th>Months recorded</th></tr><tr>' +
+    '<td>' + a.total + '</td><td>' + (S.pv ? MONTH_NAMES[S.peak] + ' (' + S.pv + ')' : '-') + '</td><td>' + (a.total ? S.topPest.l : '-') + '</td><td>' + (S.hot.length ? escapeHtml(S.hot[0].n) : '-') + '</td><td>' + perVisit(a.total, a.visits) + '</td><td>' + a.recorded + ' / 12</td></tr></table>';
+  return '<div class="ppage yrprint"><div class="xhead"><b>HEXA FOOD SDN BHD (HEXA 3)</b><span>INTERNAL PEST CONTROL YEARLY TREND — ' + year + '</span></div>' +
+    '<div class="xmeta"><span>Based on form HX3-F35 records</span><span>Printed: ' + todayStr() + '</span></div>' +
+    '<div class="ysec">' + kpi + '</div>' +
+    '<div class="ysec"><p style="font-size:11px;margin:8px 0 2px;"><b>Findings per month</b></p>' + yearBarSvg(ms, pms, year-1) + pestLegend(dashed) + '</div>' +
+    '<div class="ysec"><p style="font-size:11px;margin:8px 0 2px;"><b>Each pest type by month</b></p>' + pestLinesSvg(ms) + pestLegend() + '</div>' +
+    '<div class="ysec"><p style="font-size:11px;margin:8px 0 4px;"><b>Quarter summary</b></p>' + asX(yearQuarterTable(t)) + '</div>' +
+    '<div class="ysec"><p style="font-size:11px;margin:8px 0 4px;"><b>Area heatmap</b></p>' + asX(heatmapHtml(ms, a)) + '</div>' +
+    '<div class="ysec"><p style="font-size:11px;margin:8px 0 4px;"><b>Highlights</b></p><div style="font-size:11px;">' + alerts.map(x=> escapeHtml(x.t)).join('<br>') + '</div></div></div>';
+}
+
+function printYear(){
+  if(!lastYear) return;
+  const root = el('printRoot');
+  root.innerHTML = buildYearPrint(lastYear);
+  root.classList.add('yrmode');
+  const done = ()=>{ root.classList.remove('yrmode'); window.removeEventListener('afterprint', done); };
+  window.addEventListener('afterprint', done);
+  window.print();
+}
+
+async function showYear(force){
+  const year = parseInt(el('yrYear').value, 10);
+  if(!year){ el('yearOut').innerHTML = '<div class="empty-note">Enter a year.</div>'; return; }
+  yrLoadedOnce = true;
+  el('yearOut').innerHTML = '<div class="empty-note">Loading 12 months...</div>';
+  try{
+    const cmp = el('yrCompare').checked;
+    const [ms, pms] = await Promise.all([ loadYearStats(year, force), cmp ? loadYearStats(year-1, force) : Promise.resolve(null) ]);
+    lastYear = {year, ms, pms};
+    renderYear(lastYear);
+  }catch(e){
+    console.error('[yearly]', e);
+    el('yearOut').innerHTML = '<div class="empty-note">Could not load the yearly trend — check Console (F12) or the Google Sheet connection.</div>';
+  }
+}
+
+// yearly controls + Quarterly / Yearly switch
+(function(){
+  el('yrYear').value = new Date().getFullYear();
+  function setView(v){
+    const y = v === 'y';
+    el('trvQ').classList.toggle('active', !y);
+    el('trvY').classList.toggle('active', y);
+    el('trQControls').style.display = y ? 'none' : '';
+    el('trendOut').style.display = y ? 'none' : '';
+    el('yrWrap').style.display = y ? '' : 'none';
+    if(y && !yrLoadedOnce) showYear(false);
+  }
+  el('trvQ').addEventListener('click', ()=> setView('q'));
+  el('trvY').addEventListener('click', ()=> setView('y'));
+  el('yrShowBtn').addEventListener('click', ()=> showYear(true));
+  el('yrCompare').addEventListener('change', ()=> showYear(false));
 })();
 
 // ---------------- External service: data layer ----------------
