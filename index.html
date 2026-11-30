@@ -915,7 +915,7 @@ document.querySelectorAll('.tab').forEach(tab=>{
 // ================= TRENDS + EXTERNAL SERVICE (online only, not part of the printed form) =================
 const MONTH_NAMES = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
 const PEST_COLORS = {rat:'#B23A2E', flies:'#B9791A', cockroaches:'#2E7D5B', ants:'#4A6FA5', others:'#7A6F8E'};
-const DEFAULT_EXT_API_URL = '';   // paste the External Service web app URL here if you want it built in
+const DEFAULT_EXT_API_URL = 'https://script.google.com/macros/s/AKfycbx6sQO8OEaXzGPDkFb4qzi-9DnZdMXUlCOr8V-YBmHOYE6q6upbvOutF7Z255PHfEHFJg/exec';   // paste the External Service web app URL here if you want it built in
 let extApiUrl = safeGet('pest_ext_url') || DEFAULT_EXT_API_URL;
 const extStore = {};              // fallback when no URL (this session only)
 
